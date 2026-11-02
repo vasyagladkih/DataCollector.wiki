@@ -1,6 +1,6 @@
 # 03. Контракты данных и API (Contracts & API)
 
-> **Версия:** 1.1  
+> **Версия:** 1.2  
 > **Статус:** Утверждено
 
 ---
@@ -162,51 +162,13 @@ CREATE TABLE IF NOT EXISTS subscriptions (
     CONSTRAINT uq_subscriptions_stream UNIQUE (exchange, action, symbol),
     CONSTRAINT chk_subscriptions_status CHECK (status IN ('ACTIVE', 'RECONNECTING', 'STOPPED', 'FAILED'))
 );
-
--- Индексы для оптимизации выборок
-CREATE INDEX IF NOT EXISTS idx_subscriptions_status ON subscriptions(status);
-CREATE INDEX IF NOT EXISTS idx_subscriptions_stream ON subscriptions(exchange, action, symbol);
 ```
 
 ---
 
-## 3. Доменные перечисления и модель данных (Java 21)
+## 3. Каноническая модель сделки (Java Record)
 
-### 3.1. Стратегия типизации: Enum vs String
-* **`Enum` в Java:** Используется для всех замкнутых фиксированных наборов значений (`ExchangeCode`, `MarketAction`, `SubscriptionStatus`, `TradeSide`). Обеспечивает строгий контроль компилятора, автодополнение, type-safety в switch-case и автоматическую валидацию входных параметров Spring MVC.
-* **`VARCHAR` в БД:** В PostgreSQL значения хранятся как строки (`VARCHAR(32)`), что предотвращает блокировки DDL при добавлении новых бирж и действий без необходимости менять системные типы Postgres (`ALTER TYPE`).
-* **`String` для динамических данных:** Имя торговой пары (`symbol`, например, `"BTC-USDT"`) всегда передается строкой, так как список инструментов динамически меняется на биржах.
-
-### 3.2. Доменные перечисления (Enums)
-
-```java
-package ru.datacollector.common.model;
-
-public enum ExchangeCode {
-    KUCOIN
-}
-
-public enum MarketAction {
-    TRADE,
-    ORDERBOOK,
-    CANDLES
-}
-
-public enum SubscriptionStatus {
-    ACTIVE,
-    RECONNECTING,
-    STOPPED,
-    FAILED
-}
-
-public enum TradeSide {
-    BUY,
-    SELL,
-    UNKNOWN
-}
-```
-
-### 3.3. Каноническая модель сделки (Java Record)
+Единая доменная сущность нормализованной сделки:
 
 ```java
 package ru.datacollector.common.model;
@@ -234,7 +196,7 @@ public record CanonicalTrade(
 ### 4.1. Топик: `market.raw` (Сырые фреймы)
 * **Назначение:** Буферизация необработанных JSON-ответов от WebSocket-шлюза.
 * **Ключ сообщения (`Key`):** `String` в формате `EXCHANGE:ACTION:SYMBOL` (например, `KUCOIN:TRADE:BTC-USDT`, `KUCOIN:ORDERBOOK:BTC-USDT`).  
-  *Инвариант:* Позволяет маршрутизировать тип потока без парсинга JSON и гарантирует строгую хронологическую очередность событий внутри одной партиции Kafka.
+  *Инвариант:* Позволяет маршрутизировать тип потока без глубокого парсинга JSON и гарантирует строгую хронологическую очередность событий внутри одной партиции Kafka.
 * **Значение (`Value`):** `byte[]` — исходный UTF-8 JSON-массив, полученный из сокета.
 * **Заголовки (`Headers`):**
   * `X-Received-At`: `String` (Unix timestamp в миллисекундах).
