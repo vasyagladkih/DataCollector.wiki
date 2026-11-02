@@ -30,7 +30,7 @@
     "exchange": "KUCOIN",
     "action": "TRADE",
     "symbol": "BTC-USDT",
-    "status": "ACTIVE",
+    "status": "CONNECTING",
     "errorMessage": null,
     "createdAt": "2026-11-02T12:00:00Z",
     "updatedAt": "2026-11-02T12:00:00Z"
@@ -56,7 +56,7 @@
 * **Параметры строки запроса (`Query Params`):**
   * `exchange` *(optional, string)* — фильтр по коду биржи (`KUCOIN`).
   * `action` *(optional, string)* — фильтр по типу потока (`TRADE`).
-  * `status` *(optional, string)* — фильтр по статусу (`ACTIVE`, `RECONNECTING`, `STOPPED`, `FAILED`).
+  * `status` *(optional, string)* — фильтр по статусу (`CONNECTING`, `ACTIVE`, `RECONNECTING`, `STOPPED`, `FAILED`).
 
 * **Успешный ответ (`200 OK`):**
   ```json
@@ -97,7 +97,7 @@
 ---
 
 ### 1.4. Перезапуск упавшей подписки: `POST /api/v1/subscriptions/{id}/restart`
-Сбрасывает состояние ошибки, переводит задачу из статуса `FAILED` в `ACTIVE` и повторно инициирует подключение.
+Сбрасывает состояние ошибки, переводит задачу из статуса `FAILED` в `CONNECTING` и повторно инициирует подключение.
 
 * **Успешный ответ (`200 OK`):**
   ```json
@@ -160,7 +160,7 @@ CREATE TABLE IF NOT EXISTS subscriptions (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     
     CONSTRAINT uq_subscriptions_stream UNIQUE (exchange, action, symbol),
-    CONSTRAINT chk_subscriptions_status CHECK (status IN ('ACTIVE', 'RECONNECTING', 'STOPPED', 'FAILED'))
+    CONSTRAINT chk_subscriptions_status CHECK (status IN ('CONNECTING', 'ACTIVE', 'RECONNECTING', 'STOPPED', 'FAILED'))
 );
 ```
 
