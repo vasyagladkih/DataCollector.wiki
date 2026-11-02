@@ -1,6 +1,6 @@
 # 03. Контракты данных и API (Contracts & API)
 
-> **Версия:** 1.0  
+> **Версия:** 1.1  
 > **Статус:** Утверждено
 
 ---
@@ -11,30 +11,29 @@
 Интерактивная документация доступна по адресу `http://localhost:8080/swagger-ui.html`.
 
 ### 1.1. Создание подписки: `POST /api/v1/subscriptions`
-Регистрирует интерес потребителя к инструменту. Выполняет синхронную предвалидацию через REST API KuCoin.
+Регистрирует запрос на сбор рыночных данных. Выполняет синхронную предвалидацию инструмента через REST API биржи.  
+**Идемпотентность:** Повторный вызов для уже активного потока возвращает `200 OK` с существующей записью, не создавая дублирующих соединений.
 
 * **Тело запроса (`Request Body`):**
   ```json
   {
     "exchange": "KUCOIN",
-    "symbol": "BTC-USDT",
-    "consumerId": "ml-volatility-team"
+    "action": "TRADE",
+    "symbol": "BTC-USDT"
   }
   ```
 
-* **Успешный ответ (`201 Created`):**
-  *(Инструмент добавлен, сокет открыт или потребитель присоединен к существующему сокету)*
+* **Успешный ответ (`201 Created` / `200 OK`):**
   ```json
   {
     "id": "e4b2d1c0-1234-5678-abcd-000000000001",
     "exchange": "KUCOIN",
+    "action": "TRADE",
     "symbol": "BTC-USDT",
     "status": "ACTIVE",
-    "activeConsumers": [
-      "ml-volatility-team"
-    ],
-    "createdAt": "2026-11-01T18:00:00Z",
-    "updatedAt": "2026-11-01T18:00:00Z"
+    "errorMessage": null,
+    "createdAt": "2026-11-02T12:00:00Z",
+    "updatedAt": "2026-11-02T12:00:00Z"
   }
   ```
 
@@ -42,7 +41,7 @@
   *(Инструмент отсутствует на бирже)*
   ```json
   {
-    "timestamp": "2026-11-01T18:00:00Z",
+    "timestamp": "2026-11-02T12:00:00Z",
     "status": 400,
     "error": "BAD_REQUEST",
     "message": "Symbol 'UNKNOWN-TOKEN' not found on exchange KUCOIN"
@@ -55,7 +54,8 @@
 Возвращает список всех подписок системы с поддержкой фильтрации.
 
 * **Параметры строки запроса (`Query Params`):**
-  * `consumerId` *(optional, string)* — фильтр по конкретной команде/потребителю.
+  * `exchange` *(optional, string)* — фильтр по коду биржи (`KUCOIN`).
+  * `action` *(optional, string)* — фильтр по типу потока (`TRADE`).
   * `status` *(optional, string)* — фильтр по статусу (`ACTIVE`, `RECONNECTING`, `STOPPED`, `FAILED`).
 
 * **Успешный ответ (`200 OK`):**
@@ -64,15 +64,12 @@
     {
       "id": "e4b2d1c0-1234-5678-abcd-000000000001",
       "exchange": "KUCOIN",
+      "action": "TRADE",
       "symbol": "BTC-USDT",
       "status": "ACTIVE",
-      "activeConsumers": [
-        "ml-volatility-team",
-        "risk-engine"
-      ],
       "errorMessage": null,
-      "createdAt": "2026-11-01T18:00:00Z",
-      "updatedAt": "2026-11-01T18:00:00Z"
+      "createdAt": "2026-11-02T12:00:00Z",
+      "updatedAt": "2026-11-02T12:00:00Z"
     }
   ]
   ```
@@ -80,19 +77,19 @@
 ---
 
 ### 1.3. Детальный статус подписки: `GET /api/v1/subscriptions/{id}`
-Возвращает подробную информацию о конкретной задаче сбора.
+Возвращает подробную информацию о конкретной задаче сбора по ее идентификатору.
 
 * **Успешный ответ (`200 OK`):**
   ```json
   {
     "id": "e4b2d1c0-1234-5678-abcd-000000000001",
     "exchange": "KUCOIN",
+    "action": "TRADE",
     "symbol": "BTC-USDT",
     "status": "FAILED",
-    "activeConsumers": [],
     "errorMessage": "WebSocket heartbeat timeout after 10000ms",
-    "createdAt": "2026-11-01T18:00:00Z",
-    "updatedAt": "2026-11-01T18:15:30Z"
+    "createdAt": "2026-11-02T12:00:00Z",
+    "updatedAt": "2026-11-02T12:15:30Z"
   }
   ```
 * **Ошибка (`404 Not Found`):** Подписка с указанным `id` не существует.
@@ -107,22 +104,22 @@
   {
     "id": "e4b2d1c0-1234-5678-abcd-000000000001",
     "exchange": "KUCOIN",
+    "action": "TRADE",
     "symbol": "BTC-USDT",
     "status": "ACTIVE",
     "errorMessage": null,
-    "updatedAt": "2026-11-01T18:20:00Z"
+    "updatedAt": "2026-11-02T12:20:00Z"
   }
   ```
 * **Ошибка (`400 Bad Request`):** Подписка не находится в статусе `FAILED`.
 
 ---
 
-### 1.5. Отмена подписки: `DELETE /api/v1/subscriptions/{id}?consumerId={consumerId}`
-Отзывает интерес указанного потребителя. Реализует логику подсчета ссылок (Reference Counting).
+### 1.5. Отмена подписки: `DELETE /api/v1/subscriptions/{id}`
+Останавливает сбор данных по инструменту, освобождает слот в пуле сокетов и переводит задачу в статус `STOPPED`.
 
-* **Ответ `200 OK`:** Потребитель удален, но сокет продолжает собирать данные, так как остались другие активные потребители.
-* **Ответ `204 No Content`:** Потребитель был последним. Сокет на бирже физически закрыт, задача переведена в статус `STOPPED`.
-* **Ошибка (`404 Not Found`):** Подписка или потребитель не найдены.
+* **Успешный ответ (`204 No Content`):** Подписка успешно остановлена.
+* **Ошибка (`404 Not Found`):** Подписка не найдена.
 
 ---
 
@@ -134,6 +131,7 @@
   [
     {
       "exchange": "KUCOIN",
+      "action": "TRADE",
       "symbol": "BTC-USDT",
       "startDate": "2026-10-01",
       "endDate": "2026-11-01",
@@ -147,42 +145,68 @@
 
 ## 2. Схема базы данных PostgreSQL (DDL)
 
-База данных используется как Single Source of Truth (SSOT) для хранения жизненного цикла подписок и списка потребителей.
+База данных используется как Single Source of Truth (SSOT) для хранения жизненного цикла подписок.
 
 ```sql
--- Таблица подписок (управление сетевыми соединениями)
+-- Таблица подписок (управление физическими потоками сбора)
 CREATE TABLE IF NOT EXISTS subscriptions (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     exchange VARCHAR(32) NOT NULL,
+    action VARCHAR(32) NOT NULL DEFAULT 'TRADE',
     symbol VARCHAR(32) NOT NULL,
-    status VARCHAR(32) NOT NULL,
+    status VARCHAR(32) NOT NULL DEFAULT 'ACTIVE',
     error_message TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     
-    CONSTRAINT uq_subscriptions_exchange_symbol UNIQUE (exchange, symbol),
+    CONSTRAINT uq_subscriptions_stream UNIQUE (exchange, action, symbol),
     CONSTRAINT chk_subscriptions_status CHECK (status IN ('ACTIVE', 'RECONNECTING', 'STOPPED', 'FAILED'))
-);
-
--- Таблица потребителей (Reference Counting)
-CREATE TABLE IF NOT EXISTS subscription_consumers (
-    subscription_id UUID NOT NULL REFERENCES subscriptions(id) ON DELETE CASCADE,
-    consumer_id VARCHAR(64) NOT NULL,
-    subscribed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    
-    PRIMARY KEY (subscription_id, consumer_id)
 );
 
 -- Индексы для оптимизации выборок
 CREATE INDEX IF NOT EXISTS idx_subscriptions_status ON subscriptions(status);
-CREATE INDEX IF NOT EXISTS idx_consumers_consumer_id ON subscription_consumers(consumer_id);
+CREATE INDEX IF NOT EXISTS idx_subscriptions_stream ON subscriptions(exchange, action, symbol);
 ```
 
 ---
 
-## 3. Каноническая модель данных (Java Record)
+## 3. Доменные перечисления и модель данных (Java 21)
 
-Единая доменная сущность нормализованной сделки в Java:
+### 3.1. Стратегия типизации: Enum vs String
+* **`Enum` в Java:** Используется для всех замкнутых фиксированных наборов значений (`ExchangeCode`, `MarketAction`, `SubscriptionStatus`, `TradeSide`). Обеспечивает строгий контроль компилятора, автодополнение, type-safety в switch-case и автоматическую валидацию входных параметров Spring MVC.
+* **`VARCHAR` в БД:** В PostgreSQL значения хранятся как строки (`VARCHAR(32)`), что предотвращает блокировки DDL при добавлении новых бирж и действий без необходимости менять системные типы Postgres (`ALTER TYPE`).
+* **`String` для динамических данных:** Имя торговой пары (`symbol`, например, `"BTC-USDT"`) всегда передается строкой, так как список инструментов динамически меняется на биржах.
+
+### 3.2. Доменные перечисления (Enums)
+
+```java
+package ru.datacollector.common.model;
+
+public enum ExchangeCode {
+    KUCOIN
+}
+
+public enum MarketAction {
+    TRADE,
+    ORDERBOOK,
+    CANDLES
+}
+
+public enum SubscriptionStatus {
+    ACTIVE,
+    RECONNECTING,
+    STOPPED,
+    FAILED
+}
+
+public enum TradeSide {
+    BUY,
+    SELL,
+    UNKNOWN
+}
+```
+
+### 3.3. Каноническая модель сделки (Java Record)
 
 ```java
 package ru.datacollector.common.model;
@@ -203,15 +227,6 @@ public record CanonicalTrade(
 ) {}
 ```
 
-* **Enum направлений сделки (`TradeSide`):**
-  ```java
-  public enum TradeSide {
-      BUY,
-      SELL,
-      UNKNOWN
-  }
-  ```
-
 ---
 
 ## 4. Спецификация контрактов Apache Kafka
@@ -219,7 +234,7 @@ public record CanonicalTrade(
 ### 4.1. Топик: `market.raw` (Сырые фреймы)
 * **Назначение:** Буферизация необработанных JSON-ответов от WebSocket-шлюза.
 * **Ключ сообщения (`Key`):** `String` в формате `EXCHANGE:ACTION:SYMBOL` (например, `KUCOIN:TRADE:BTC-USDT`, `KUCOIN:ORDERBOOK:BTC-USDT`).  
-  *Инвариант:* Позволяет классифицировать тип потока (TRADE, ORDERBOOK, TICKER) на уровне ключа Kafka без парсинга JSON и гарантирует строгую хронологическую очередность событий внутри одной партиции.
+  *Инвариант:* Позволяет маршрутизировать тип потока без парсинга JSON и гарантирует строгую хронологическую очередность событий внутри одной партиции Kafka.
 * **Значение (`Value`):** `byte[]` — исходный UTF-8 JSON-массив, полученный из сокета.
 * **Заголовки (`Headers`):**
   * `X-Received-At`: `String` (Unix timestamp в миллисекундах).
@@ -227,7 +242,7 @@ public record CanonicalTrade(
 ---
 
 ### 4.2. Топик: `market.raw.dlt` (Dead Letter Topic)
-* **Назначение:** Изоляция поврежденных фреймов, вызвавших ошибку десериализации.
+* **Назначение:** Изоляция поврежденных фреймов, вызвавших ошибку десериализации (Poison Pills).
 * **Ключ сообщения (`Key`):** Исходный ключ из `market.raw`.
 * **Значение (`Value`):** Исходный поврежденный байтовый массив.
 * **Заголовки (`Headers`):**
