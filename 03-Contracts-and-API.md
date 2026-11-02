@@ -152,9 +152,9 @@
 CREATE TABLE IF NOT EXISTS subscriptions (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     exchange VARCHAR(32) NOT NULL,
-    action VARCHAR(32) NOT NULL DEFAULT 'TRADE',
+    action VARCHAR(32) NOT NULL,
     symbol VARCHAR(32) NOT NULL,
-    status VARCHAR(32) NOT NULL DEFAULT 'ACTIVE',
+    status VARCHAR(32) NOT NULL,
     error_message TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
