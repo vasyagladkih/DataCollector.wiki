@@ -9,7 +9,7 @@
 Система построена по сервисной конвейерной модели с разделением контуров управления и сохранения:
 
 * **`control-plane` (`CP`):** Сервис управления жизненным циклом подписок (REST API `/api/v1/subscriptions`), сетевой шлюз к биржевому gRPC API (`DataCollectorMarketDataStreamManager`), автоматический резолв тикеров в `instrument_uid`, ведение реестра подписок в PostgreSQL с механизмом учета ссылок (Reference Counting) и потоковая публикация сырых Protobuf-сделок в Apache Kafka (`market.raw`).
-* **`common` (`CO`):** Библиотека общих контрактов данных, спецификация OpenAPI и транзитивный экспорт скомпилированных Protobuf-схем T-Invest SDK (`Trade`, `Quotation`).
+* **`common` (`CO`):** Библиотека общих контрактов данных, спецификация OpenAPI и транзитивный экспорт скомпилированных Protobuf-схем T-Invest SDK (`Trade`).
 * **`data-ingestor` (`DI`):** Легковесный воркер сохранения данных. Осуществляет батчевую вычитку топика `market.raw` (`@KafkaListener(batch = "true")`), десериализацию Protobuf и пакетную вставку (`JdbcTemplate.batchUpdate`) в гипертаблицу TimescaleDB (`market_trades`).
 
 ---
