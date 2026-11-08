@@ -1,52 +1,42 @@
 # 03. Контракты данных и API (Contracts & API)
 
-> **Версия:** 2.0  
+> **Версия:** 3.0  
 > **Статус:** Утверждено
 
 ---
 
 ## 1. Спецификация REST API (`control-plane`)
 
-Управление сбором рыночных данных осуществляется через HTTP REST API в формате JSON.  
-Интерактивная документация OpenAPI доступна по адресу `http://localhost:8080/swagger-ui.html`.
+Управление сбором рыночных данных осуществляется через HTTP REST API в формате JSON.
 
 ### 1.1. Создание подписки: `POST /api/v1/subscriptions`
-Регистрирует запрос на сбор рыночных данных. Выполняет синхронную предвалидацию инструмента через сервисы справочников биржи.  
-**Механизм Reference Counting:**
-* Если задача для тройки `(exchange, channel, symbol)` вызывается впервые, она создается в статусе `CONNECTING` со значением `ref_count = 1`, возвращается статус `201 Created` и открывается сетевой gRPC-стрим на биржу.
-* При повторных вызовах создания для уже активного потока gRPC-запрос на биржу не дублируется. Сервис атомарно увеличивает счетчик `ref_count` на единицу и возвращает существующую запись со статусом `200 OK`.
+Регистрирует запрос на сбор рыночных данных. Автоматически резолвит тикер в `instrument_uid`.
+
+* **Механизм Reference Counting:**
+  * Если подписка на тройку `(exchange, channel, symbol)` вызывается впервые, она создается в статусе `CONNECTING` со значением `ref_count = 1`, возвращается статус `201 Created` и открывается физический gRPC-стрим на биржу.
+  * При повторных вызовах для уже активного потока gRPC-запрос на биржу не дублируется. Сервис атомарно увеличивает счетчик `ref_count` на единицу и возвращает существующую запись со статусом `200 OK`.
 
 * **Тело запроса (`Request Body`):**
   ```json
   {
     "exchange": "MOEX",
-    "channel": "TRADE",
-    "symbol": "BBG004730N88"
+    "channel": "trades",
+    "symbol": "SBER"
   }
   ```
 
 * **Успешный ответ (`201 Created` / `200 OK`):**
   ```json
   {
-    "id": "e4b2d1c0-1234-5678-abcd-000000000001",
+    "id": 1,
     "exchange": "MOEX",
-    "channel": "TRADE",
-    "symbol": "BBG004730N88",
+    "channel": "trades",
+    "symbol": "SBER",
     "status": "CONNECTING",
     "errorMessage": null,
-    "createdAt": "2026-11-07T12:00:00Z",
-    "updatedAt": "2026-11-07T12:00:00Z"
-  }
-  ```
-
-* **Ошибка валидации инструмента (`400 Bad Request`):**
-  *(Инструмент отсутствует или не поддерживается биржей)*
-  ```json
-  {
-    "timestamp": "2026-11-07T12:00:00Z",
-    "status": 400,
-    "error": "BAD_REQUEST",
-    "message": "Symbol 'UNKNOWN_TICKER' not found on exchange MOEX"
+    "refCount": 1,
+    "createdAt": "2026-11-08T18:00:00Z",
+    "updatedAt": "2026-11-08T18:00:00Z"
   }
   ```
 
@@ -56,231 +46,90 @@
 Возвращает список всех зарегистрированных задач с поддержкой фильтрации.
 
 * **Параметры строки запроса (`Query Params`):**
-  * `exchange` *(optional, string)* — фильтр по коду биржи (`MOEX`).
-  * `channel` *(optional, string)* — фильтр по типу потока (`TRADE`).
+  * `exchange` *(optional, string)* — фильтр по коду биржи (`MOEX`, `SPB`).
+  * `channel` *(optional, string)* — фильтр по типу потока (`trades`).
   * `status` *(optional, string)* — фильтр по статусу (`CONNECTING`, `ACTIVE`, `TERMINATED`, `FAILED`).
 
-* **Успешный ответ (`200 OK`):**
-  ```json
-  [
-    {
-      "id": "e4b2d1c0-1234-5678-abcd-000000000001",
-      "exchange": "MOEX",
-      "channel": "TRADE",
-      "symbol": "BBG004730N88",
-      "status": "ACTIVE",
-      "errorMessage": null,
-      "createdAt": "2026-11-07T12:00:00Z",
-      "updatedAt": "2026-11-07T12:00:02Z"
-    }
-  ]
-  ```
+---
+
+### 1.3. Отмена подписки: `DELETE /api/v1/subscriptions/{id}`
+Уменьшает счетчик потребителей `ref_count` на единицу.
+
+* Если `ref_count` после уменьшения остается больше 0, стрим на бирже не закрывается.
+* Если `ref_count` достигает 0, сервис физически отписывается от стрима биржи и переводит задачу в статус `TERMINATED`.
 
 ---
 
-### 1.3. Детальный статус подписки: `GET /api/v1/subscriptions/{id}`
-Возвращает подробную информацию о конкретной задаче сбора по ее идентификатору.
+## 2. Спецификация схем баз данных
 
-* **Успешный ответ (`200 OK`):**
-  ```json
-  {
-    "id": "e4b2d1c0-1234-5678-abcd-000000000001",
-    "exchange": "MOEX",
-    "channel": "TRADE",
-    "symbol": "BBG004730N88",
-    "status": "FAILED",
-    "errorMessage": "gRPC stream channel UNAVAILABLE: connection refused",
-    "createdAt": "2026-11-07T12:00:00Z",
-    "updatedAt": "2026-11-07T12:15:30Z"
-  }
-  ```
-* **Ошибка (`404 Not Found`):** Подписка с указанным `id` не существует.
+### 2.1. Таблица `subscriptions` (PostgreSQL / control-plane)
 
----
+Хранит состояние задач сбора и счетчики ссылок:
 
-### 1.4. Перезапуск упавшей подписки: `POST /api/v1/subscriptions/{id}/restart`
-Сбрасывает состояние ошибки, переводит задачу из статуса `FAILED` в `CONNECTING` и повторно инициирует gRPC-подключение к бирже.  
-**Инвариант:** Перезапуск разрешен **строго для подписок в статусе `FAILED`**.
+| Колонка | Тип | Ограничения | Описание |
+| :--- | :--- | :--- | :--- |
+| `id` | `BIGINT` | `PRIMARY KEY GENERATED ALWAYS AS IDENTITY` | Числовой уникальный идентификатор |
+| `exchange` | `VARCHAR(64)` | `NOT NULL` | Код биржи (`MOEX`, `SPB`) |
+| `channel` | `VARCHAR(64)` | `NOT NULL` | Тип потока (`trades`) |
+| `symbol` | `VARCHAR(64)` | `NOT NULL` | Тикер или UID инструмента (`SBER`) |
+| `status` | `VARCHAR(32)` | `NOT NULL` | Статус (`CONNECTING`, `ACTIVE`, `TERMINATED`, `FAILED`) |
+| `error_message` | `TEXT` | `NULL` | Текст ошибки при сбое |
+| `ref_count` | `INT` | `NOT NULL` | Количество активных потребителей подписки |
+| `created_at` | `TIMESTAMP WITH TIME ZONE` | `NOT NULL` | Время создания задачи |
+| `updated_at` | `TIMESTAMP WITH TIME ZONE` | `NOT NULL` | Время последнего обновления |
 
-* **Успешный ответ (`200 OK`):**
-  ```json
-  {
-    "id": "e4b2d1c0-1234-5678-abcd-000000000001",
-    "exchange": "MOEX",
-    "channel": "TRADE",
-    "symbol": "BBG004730N88",
-    "status": "CONNECTING",
-    "errorMessage": null,
-    "updatedAt": "2026-11-07T12:20:00Z"
-  }
-  ```
-* **Ошибка (`400 Bad Request`):** Подписка находится в статусе, отличном от `FAILED`.
+*Ограничение уникальности:* `UNIQUE (exchange, channel, symbol)`.
 
 ---
 
-### 1.5. Отмена подписки: `DELETE /api/v1/subscriptions/{id}`
-Уменьшает счетчик потребителей `ref_count` на единицу.  
-**Поведение:**
-* Если `ref_count > 1`: счетчик уменьшается, подписка остается активной, сетевой стрим к бирже не разрывается.
-* Если `ref_count == 1`: счетчик обнуляется (`ref_count = 0`), инструмент отписывается от стрима на бирже, а статус подписки переводится в терминальное состояние `TERMINATED`.
+### 2.2. Таблица `instruments` (PostgreSQL / control-plane)
 
-* **Успешный ответ (`200 OK`):**
-  ```json
-  {
-    "id": "e4b2d1c0-1234-5678-abcd-000000000001",
-    "exchange": "MOEX",
-    "channel": "TRADE",
-    "symbol": "BBG004730N88",
-    "status": "TERMINATED",
-    "errorMessage": null,
-    "updatedAt": "2026-11-07T12:25:00Z"
-  }
-  ```
-* **Ошибка (`400 Bad Request` / `409 Conflict`):** Подписка уже завершена (`status == TERMINATED` или `ref_count <= 0`).
+Кэш каталога инструментов T-Invest API:
+
+| Колонка | Тип | Ограничения | Описание |
+| :--- | :--- | :--- | :--- |
+| `instrument_uid` | `VARCHAR(64)` | `PRIMARY KEY` | Уникальный глобальный идентификатор T-Invest |
+| `ticker` | `VARCHAR(32)` | `NOT NULL` | Биржевой тикер (`SBER`) |
+| `class_code` | `VARCHAR(32)` | `NOT NULL` | Код режима торгов (`TQBR`, `SPBFUT`) |
+| `figi` | `VARCHAR(32)` | `NOT NULL` | Международный код FIGI |
+| `name` | `VARCHAR(256)` | `NOT NULL` | Наименование эмитента/инструмента |
+| `instrument_type` | `VARCHAR(32)` | `NOT NULL` | Тип инструмента (`share`, `bond`, `currency`) |
+| `updated_at` | `TIMESTAMP WITH TIME ZONE` | `NOT NULL` | Время обновления кэша |
 
 ---
 
-### 1.6. Каталог доступных датасетов: `GET /api/v1/datasets`
-Возвращает метаданные о готовых Parquet-файлах, сохраненных в S3-хранилище.
+### 2.3. Гипертаблица `market_trades` (TimescaleDB / data-ingestor)
 
-* **Успешный ответ (`200 OK`):**
-  ```json
-  [
-    {
-      "exchange": "MOEX",
-      "channel": "TRADE",
-      "symbol": "BBG004730N88",
-      "startDate": "2026-11-01",
-      "endDate": "2026-11-07",
-      "totalFiles": 168,
-      "totalSizeBytes": 894501920
-    }
-  ]
-  ```
+Основное хранилище временных рядов сделок:
 
----
+| Колонка | Тип | Ограничения | Описание |
+| :--- | :--- | :--- | :--- |
+| `exchange` | `VARCHAR(16)` | `NOT NULL` | Идентификатор биржи (`MOEX`, `SPB`, `UNKNOWN`) |
+| `symbol` | `VARCHAR(64)` | `NOT NULL` | Уникальный UID инструмента или FIGI |
+| `ticker` | `VARCHAR(32)` | `NOT NULL` | Биржевой тикер (`SBER`, `GAZP`, `AAPL`) |
+| `price` | `NUMERIC(18, 4)`| `NOT NULL` | Цена совершенной сделки |
+| `quantity` | `BIGINT` | `NOT NULL` | Количество лотов / штук |
+| `trade_time` | `TIMESTAMP WITH TIME ZONE` | `NOT NULL` | Время сделки (ось партиционирования) |
 
-## 2. Схема базы данных PostgreSQL (DDL)
-
-База данных выступает в роли Single Source of Truth (SSOT) для хранения жизненного цикла и счетчиков подписок.
-
-```sql
--- Таблица подписок (управление физическими потоками сбора)
-CREATE TABLE IF NOT EXISTS subscriptions (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    exchange VARCHAR(32) NOT NULL,
-    channel VARCHAR(32) NOT NULL,
-    symbol VARCHAR(64) NOT NULL,
-    status VARCHAR(32) NOT NULL,
-    error_message TEXT,
-    ref_count INT NOT NULL DEFAULT 1,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    
-    CONSTRAINT uq_subscriptions_stream UNIQUE (exchange, channel, symbol),
-    CONSTRAINT chk_subscriptions_status CHECK (status IN ('CONNECTING', 'ACTIVE', 'TERMINATED', 'FAILED'))
-);
-```
-
-### Атомарный UPSERT с инкрементом счетчика ссылок:
-
-```sql
-INSERT INTO subscriptions (
-    id, exchange, channel, symbol, status, error_message, ref_count, created_at, updated_at
-) VALUES (
-    gen_random_uuid(), :exchange, :channel, :symbol, 'CONNECTING', NULL, 1, NOW(), NOW()
-)
-ON CONFLICT (exchange, channel, symbol)
-DO UPDATE SET
-    ref_count = subscriptions.ref_count + 1,
-    status = CASE
-        WHEN subscriptions.ref_count = 0 OR subscriptions.status = 'TERMINATED' THEN 'CONNECTING'
-        ELSE subscriptions.status
-    END,
-    error_message = CASE
-        WHEN subscriptions.ref_count = 0 OR subscriptions.status = 'TERMINATED' THEN NULL
-        ELSE subscriptions.error_message
-    END,
-    updated_at = NOW()
-RETURNING *;
-```
+*Индексы и политики:*
+* Составной индекс: `idx_market_trades_symbol_time (exchange, symbol, trade_time DESC)`.
+* Чанкирование: интервал суточный (`chunk_time_interval => INTERVAL '1 day'`).
+* Сжатие: включено колоночное сжатие чанков старше 1 дня (`compress_segmentby = 'exchange, symbol'`, `compress_orderby = 'trade_time DESC'`).
 
 ---
 
-## 3. Каноническая модель сделки (Java Record)
+## 3. Спецификация топика Apache Kafka (`market.raw`)
 
-Единая доменная сущность нормализованной сделки в модуле `common`:
-
-```java
-package ru.datacollector.common.model;
-
-import java.math.BigDecimal;
-import java.time.Instant;
-
-public record CanonicalTrade(
-    String exchange,        // Код биржи: "MOEX"
-    String symbol,          // Торговый инструмент / UID: "BBG004730N88"
-    BigDecimal price,       // Точная цена сделки (исключает погрешности float/double)
-    BigDecimal size,        // Точный объем сделки
-    TradeSide side,         // Направление: BUY, SELL, UNKNOWN
-    long sequence,          // Монотонный биржевой номер события
-    String tradeId,         // Уникальный идентификатор сделки биржи
-    Instant exchangeTime,   // Время совершения сделки на бирже (UTC)
-    Instant receivedTime    // Время фиксации шлюзом (UTC)
-) {}
-```
-
----
-
-## 4. Спецификация контрактов Apache Kafka
-
-### 4.1. Топик: `market.raw` (Сырые фреймы)
-* **Назначение:** Буферизация необработанных данных от gRPC-шлюза.
-* **Ключ сообщения (`Key`):** `String` в формате `EXCHANGE:CHANNEL:SYMBOL` (например, `MOEX:TRADE:BBG004730N88`).  
-  *Инвариант:* Гарантирует сохранение строгой хронологической очередности тиков внутри одной партиции Kafka для каждого торгового инструмента.
-* **Значение (`Value`):** `byte[]` — исходный массив байт/JSON полученного биржевого фрейма.
-* **Заголовки (`Headers`):**
-  * `X-Received-At`: `String` (Unix timestamp в миллисекундах).
-
----
-
-### 4.2. Топик: `market.raw.dlt` (Dead Letter Topic)
-* **Назначение:** Изоляция поврежденных сообщений, вызвавших ошибку парсинга Jackson 3 (Poison Pills).
-* **Ключ сообщения (`Key`):** Исходный ключ из `market.raw`.
-* **Значение (`Value`):** Исходный поврежденный байтовый массив.
-* **Заголовки (`Headers`):**
-  * `X-Error-Class`: имя исключения (например, `tools.jackson.core.JsonParseException`).
-  * `X-Error-Message`: текст ошибки парсера.
-  * `X-Failed-At`: временная метка сбоя.
-
----
-
-## 5. Спецификация колоночного хранилища Apache Parquet
-
-### 5.1. Иерархия размещения файлов (Hive-Partitioning)
-```text
-s3://market-data/trades/
-  \-- exchange={EXCHANGE}/
-      \-- symbol={SYMBOL}/
-          \-- date={YYYY-MM-DD}/
-              |-- part-00.parquet
-              |-- part-01.parquet
-              \-- ...
-```
-
-### 5.2. Схема колонок и типы данных Parquet
-
-| Имя колонки | Физический тип Parquet | Логический тип Parquet | Режим | Назначение |
-|---|---|---|---|---|
-| `trade_id` | `BYTE_ARRAY` | `STRING` (UTF-8) | `REQUIRED` | Идентификатор сделки биржи |
-| `sequence` | `INT64` | `INT_64` | `REQUIRED` | Порядковый биржевой номер |
-| `exchange` | `BYTE_ARRAY` | `STRING` (UTF-8) | `REQUIRED` | Код биржи (`MOEX`) |
-| `symbol` | `BYTE_ARRAY` | `STRING` (UTF-8) | `REQUIRED` | Инструмент (`BBG004730N88`) |
-| `price` | `FIXED_LEN_BYTE_ARRAY(16)` | `DECIMAL(18, 8)` | `REQUIRED` | Цена исполнения сделки |
-| `size` | `FIXED_LEN_BYTE_ARRAY(16)` | `DECIMAL(18, 8)` | `REQUIRED` | Объем исполненной сделки |
-| `side` | `BYTE_ARRAY` | `STRING` (UTF-8) | `REQUIRED` | `BUY` или `SELL` |
-| `exchange_time` | `INT64` | `TIMESTAMP(MICROS, UTC)` | `REQUIRED` | Время исполнения на бирже |
-| `received_time` | `INT64` | `TIMESTAMP(MICROS, UTC)` | `REQUIRED` | Время фиксации шлюзом |
-
-* **Алгоритм компрессии:** `ZSTD` (Zstandard, уровень компрессии 3).
-* **Словарь метаданных:** Parquet Dictionary Encoding для колонок `exchange`, `symbol`, `side`.
+* **Назначение:** Буферизация и передача потока сырых сделок от сетевого продюсера `control-plane` к воркеру сохранения `data-ingestor`.
+* **Формат ключа (`Record Key`):**
+  * Тип: `String`.
+  * Формат: `EXCHANGE:TRADE:TICKER` (например, `MOEX:TRADE:SBER`, `SPB:TRADE:AAPL`).
+  * Сериализатор: `org.apache.kafka.common.serialization.StringSerializer`.
+* **Формат значения (`Record Value`):**
+  * Тип: `byte[]`.
+  * Формат: бинарный массив байт скомпилированного Protobuf-сообщения `ru.tinkoff.piapi.contract.v1.Trade` (`trade.toByteArray()`).
+  * Сериализатор: `org.apache.kafka.common.serialization.ByteArraySerializer`.
+* **Конфигурация продюсера:**
+  * Сжатие: `zstd`.
+  * Подтверждение: `acks=all`.
+  * Батчинг: `batch-size=65536`, `linger.ms=5`.
